@@ -128,8 +128,14 @@ class VoiceSynthesizer {
       commonPhrases.push(`ശരി, ${itemName} ഒഴിവാക്കിയിട്ടുണ്ട്.`);
     }
 
+    // On mobile browsers, preload only the welcome greeting so we don't saturate mobile bandwidth
+    // or compete with cloud speech recognition
+    const isMobile = typeof navigator !== 'undefined' &&
+      /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+    const phrasesToPreload = isMobile ? commonPhrases.slice(0, 1) : commonPhrases;
+
     // Preload in background
-    for (const phrase of commonPhrases) {
+    for (const phrase of phrasesToPreload) {
       if (this.audioCache.has(phrase)) continue;
       try {
         const isMalayalam = /[\u0D00-\u0D7F]/.test(phrase);
@@ -179,6 +185,12 @@ class VoiceSynthesizer {
         if (this.currentAudio) {
           this.currentAudio.onended = null;
           this.currentAudio.onerror = null;
+          try {
+            this.currentAudio.pause();
+            this.currentAudio.src = '';
+          } catch {
+            // Ignore cleanup errors
+          }
           this.currentAudio = null;
         }
         if (onEnd) onEnd();
@@ -227,13 +239,15 @@ class VoiceSynthesizer {
           playPromise.catch(err => {
             console.warn('[MalayalamTTS] Audio play() promise caught, using browser fallback:', err.message);
             if (this.currentRequestId === requestId) {
-              this.speakWithBrowserFallback(cleanText, { onStart, onEnd, onError });
+              clearTimeout(watchdogTimer);
+              this.speakWithBrowserFallback(cleanText, { onStart, onEnd: safeEnd, onError });
             }
           });
         }
       } catch (err) {
         console.warn('[MalayalamTTS] Failed to play audio, using browser fallback:', err.message);
-        this.speakWithBrowserFallback(cleanText, { onStart, onEnd, onError });
+        clearTimeout(watchdogTimer);
+        this.speakWithBrowserFallback(cleanText, { onStart, onEnd: safeEnd, onError });
       }
     };
 
@@ -279,7 +293,8 @@ class VoiceSynthesizer {
       .catch(err => {
         console.warn('[MalayalamTTS] Request failed, using browser speechSynthesis fallback:', err.message);
         if (this.currentRequestId === requestId) {
-          this.speakWithBrowserFallback(cleanText, { onStart, onEnd, onError });
+          clearTimeout(watchdogTimer);
+          this.speakWithBrowserFallback(cleanText, { onStart, onEnd: safeEnd, onError });
         }
       });
   }

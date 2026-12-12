@@ -71,9 +71,12 @@ export function OrderProvider({ children }) {
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
   const [micPermissionDenied, setMicPermissionDenied] = useState(false);
   const [isKioskStarted, setIsKioskStarted] = useState(false);
+  const [speechLang, setSpeechLang] = useState(() => speechRecognizer.getLanguage());
+  const [voiceError, setVoiceError] = useState(null);
+  const isSpeechSupported = speechRecognizer.isSupported;
 
-  // Voice state: 'IDLE' | 'LISTENING' | 'PROCESSING' | 'SPEAKING' | 'WAITING_FOR_CONFIRMATION' | 'CHECKOUT' | 'COMPLETED'
-  const [voiceState, setVoiceState] = useState('IDLE');
+  // Voice state: 'IDLE' | 'LISTENING' | 'PROCESSING' | 'SPEAKING' | 'WAITING_FOR_CONFIRMATION' | 'CHECKOUT' | 'COMPLETED' | 'UNSUPPORTED'
+  const [voiceState, setVoiceState] = useState(speechRecognizer.isSupported ? 'IDLE' : 'UNSUPPORTED');
   const [recentVoiceHint, setRecentVoiceHint] = useState('');
   const [pendingClarification, setPendingClarification] = useState(null);
 
@@ -104,17 +107,15 @@ export function OrderProvider({ children }) {
 
     voiceSynthesizer.speak(text, {
       onEnd: () => {
-        // Return to appropriate listening state
-        if (screenRef.current === 'review') {
-          setVoiceState('WAITING_FOR_CONFIRMATION');
-        } else if (screenRef.current === 'checkout') {
-          setVoiceState('CHECKOUT');
+        // Stay IDLE until SpeechRecognition.onstart genuinely confirms the mic is active
+        if (!speechRecognizer.isSupported) {
+          setVoiceState('UNSUPPORTED');
         } else if (screenRef.current === 'confirmation') {
           setVoiceState('COMPLETED');
         } else {
-          setVoiceState('LISTENING');
+          setVoiceState('IDLE');
         }
-        
+
         // Wait 400ms debounce delay before turning mic back on to prevent AI self-hearing
         setTimeout(() => {
           speechRecognizer.resume();
@@ -123,7 +124,7 @@ export function OrderProvider({ children }) {
         if (onComplete) onComplete();
       },
       onError: () => {
-        setVoiceState('LISTENING');
+        setVoiceState(speechRecognizer.isSupported ? 'IDLE' : 'UNSUPPORTED');
         setTimeout(() => {
           speechRecognizer.resume();
         }, 400);
@@ -135,9 +136,45 @@ export function OrderProvider({ children }) {
   // Start Kiosk with natural Malayalam welcome
   const startKiosk = useCallback(() => {
     setIsKioskStarted(true);
-    speechRecognizer.start();
+    setVoiceError(null);
+    // Request mic permission cleanly inside the user's tap gesture instead of calling start()+abort()
+    speechRecognizer.requestMicPermission();
     speak("നമസ്കാരം! എന്താണ് കഴിക്കാൻ വേണ്ടത്?");
   }, [speak]);
+
+  // Direct tap-to-speak handler (satisfies mobile iOS/Android user-gesture requirement)
+  const startListeningFromTap = useCallback(() => {
+    if (!speechRecognizer.isSupported) {
+      setVoiceError('NOT_SUPPORTED');
+      setVoiceState('UNSUPPORTED');
+      return;
+    }
+    setVoiceError(null);
+    setMicPermissionDenied(false);
+
+    if (voiceSynthesizer.isSpeaking) {
+      voiceSynthesizer.stop();
+    }
+
+    if (speechRecognizer.isListening || speechRecognizer.isStarting) {
+      speechRecognizer.stop();
+      return;
+    }
+
+    // Must be called synchronously inside the click/tap handler for mobile browsers
+    speechRecognizer.start({ fromUserGesture: true });
+  }, []);
+
+  // Toggle voice recognition language between Malayalam (ml-IN) and Indian English (en-IN)
+  const toggleSpeechLang = useCallback(() => {
+    const nextLang = speechRecognizer.getLanguage() === 'ml-IN' ? 'en-IN' : 'ml-IN';
+    speechRecognizer.setLanguage(nextLang);
+    setSpeechLang(nextLang);
+    setVoiceError(null);
+    if (speechRecognizer.isSupported && !voiceSynthesizer.isSpeaking) {
+      speechRecognizer.start({ fromUserGesture: true });
+    }
+  }, []);
 
   // Cart operations
   const addToCart = useCallback((item, quantity = 1, isRelative = false) => {
@@ -973,6 +1010,7 @@ export function OrderProvider({ children }) {
 
     speechRecognizer.setCallbacks({
       onResult: (transcript, alternatives, confidence) => {
+        setVoiceError(null);
         setRecentVoiceHint(`"${transcript}"`);
         if (handleVoiceCommandRef.current) {
           handleVoiceCommandRef.current(transcript, alternatives, confidence);
@@ -985,13 +1023,34 @@ export function OrderProvider({ children }) {
       },
       onStateChange: (state) => {
         if (!voiceSynthesizer.isSpeaking) {
-          setVoiceState(state);
+          if (state === 'LISTENING') {
+            setVoiceError(null);
+            if (screenRef.current === 'review') {
+              setVoiceState('WAITING_FOR_CONFIRMATION');
+            } else if (screenRef.current === 'checkout') {
+              setVoiceState('CHECKOUT');
+            } else if (screenRef.current === 'confirmation') {
+              setVoiceState('COMPLETED');
+            } else {
+              setVoiceState('LISTENING');
+            }
+          } else {
+            setVoiceState(state);
+          }
         }
       },
       onError: (err) => {
         if (err === 'MICROPHONE_DENIED') {
           setMicPermissionDenied(true);
+        } else if (err === 'NOT_SUPPORTED') {
+          setVoiceError('NOT_SUPPORTED');
+          setVoiceState('UNSUPPORTED');
+        } else {
+          setVoiceError(err);
         }
+      },
+      onLanguageChange: (lang) => {
+        setSpeechLang(lang);
       }
     });
 
@@ -1029,6 +1088,11 @@ export function OrderProvider({ children }) {
         setMicPermissionDenied,
         isKioskStarted,
         startKiosk,
+        startListeningFromTap,
+        speechLang,
+        toggleSpeechLang,
+        isSpeechSupported,
+        voiceError,
         speak,
         handleVoiceCommand,
         pendingClarification,

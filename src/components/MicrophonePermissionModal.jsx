@@ -1,16 +1,15 @@
 import React from 'react';
 import { useOrder } from '../context/OrderContext';
-import { MicOff, AlertCircle, RefreshCw } from 'lucide-react';
-import { speechRecognizer } from '../services/speechRecognizer';
+import { MicOff, RefreshCw } from 'lucide-react';
 
 export default function MicrophonePermissionModal() {
-  const { micPermissionDenied, setMicPermissionDenied } = useOrder();
+  const { micPermissionDenied, setMicPermissionDenied, startListeningFromTap } = useOrder();
 
   if (!micPermissionDenied) return null;
 
   const handleRetry = () => {
     setMicPermissionDenied(false);
-    speechRecognizer.start();
+    startListeningFromTap();
   };
 
   return (
